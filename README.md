@@ -1,36 +1,90 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Ichimoku Breakout Scanner + Backtest
 
-## Getting Started
+A daily scanner that detects Ichimoku cloud breakouts across the full US equity
+universe and alerts you by email/SMS — plus a backtest so you can decide whether
+the signal is worth trading **before** you trade it.
 
-First, run the development server:
+## The honest framing
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+This tool does two things and is honest about the difference:
+
+1. **Detects a known signal.** The Ichimoku cloud breakout is a popular, public
+   setup. Popularity is not edge. A daily-bar scan acts on stale information
+   (you enter the next morning, not at the close you detected).
+2. **Measures whether the signal pays.** The backtest enters at next-day open,
+   subtracts slippage + commission, and reports expectancy. If that number is
+   ~0, this setup is a coinflip after costs — which is a real possibility — and
+   the responsible move is to NOT trade it, or to find a less crowded variant.
+
+There is no options trade suggestion in here, on purpose. A daily equity
+breakout can't responsibly tell you which call to buy (strike/expiry/IV/theta
+are their own problem). What's included instead: a fixed-fractional position
+**sizer** that's pure risk management.
+
+## Files
+
+- `src/ichimoku.ts` — the math + breakout detection. Shared by scanner AND
+  backtest so live signals can't diverge from tested ones.
+- `src/data.ts` — `DataProvider` interface; Tiingo + CSV implementations.
+  Swap providers (EODHD/Polygon) by writing one new class.
+- `src/scanner.ts` — runs detection on the latest bar across the universe.
+- `src/backtest.ts` — the part that answers "does this make money."
+- `src/notify.ts` — Resend email, Twilio SMS, position sizer.
+- `src/route.ts` — Vercel cron handler.
+- `verify.ts` — sanity tests (run with `npx tsx verify.ts`).
+
+## Data provider
+
+Use a **bulk EOD** provider so one daily run isn't 5,000 API calls:
+- **Tiingo** (~$10–30/mo) — wired up here.
+- **EODHD** — has a single "bulk EOD" endpoint returning the whole market.
+- **Polygon.io** — clean, slightly pricier.
+
+Universe (which tickers exist) comes free from the Nasdaq Trader directory file.
+
+⚠️ Robinhood has no official data API; don't build a daily job on unofficial
+login-based libraries (ToS + breakage risk). "Everything Robinhood lists" ≈
+"the broad US equity universe," which you get from the providers above.
+
+## Run the REAL backtest (the important step)
+
+`verify.ts` proves the engine is honest on synthetic data. To judge the actual
+signal, point the backtest at several years of real bars:
+
+```ts
+import { TiingoProvider } from "./src/data";
+import { backtestUniverse, DEFAULT_BACKTEST } from "./src/backtest";
+
+const p = new TiingoProvider(process.env.TIINGO_API_KEY!);
+const universe = (await p.getUniverse()).slice(0, 500); // start with S&P-ish
+const data: Record<string, any> = {};
+for (const s of universe) data[s] = await p.getDailyBars(s, "2019-01-01", "2025-12-31");
+
+const { stats } = backtestUniverse(data, DEFAULT_BACKTEST);
+console.log(stats);
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Read the output like this:
+- `expectancyPct` near 0 and `profitFactor` near 1.0 → **coinflip, don't trade it.**
+- `expectancyPct` clearly positive and `profitFactor` > ~1.3 across hundreds of
+  trades → there may be something; tune exits and re-test out-of-sample.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Backtest caveats (don't skip)
+- **Survivorship bias:** the Nasdaq directory lists *current* symbols. Delisted
+  losers are missing, which flatters results. For rigor, use a point-in-time
+  universe.
+- **Overfitting:** if you tune `holdBars`/`stopLossPct` until it looks great,
+  you've fit noise. Tune on one period, validate on another you didn't touch.
+- **Slippage is a guess.** 0.1%/side is optimistic for thin names.
+- A good backtest raises confidence; it never guarantees the future.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Env vars
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```
+TIINGO_API_KEY=
+RESEND_API_KEY=
+ALERT_FROM_EMAIL=
+ALERT_TO_EMAIL=
+CRON_SECRET=
+```
+# ichimoku_signal_indicator
