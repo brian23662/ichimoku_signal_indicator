@@ -94,15 +94,26 @@ export function backtestSymbol(
       const bar = bars[k];
       const barsHeld = k - entryIdx;
       // Stop checked against the low; target against the high (intrabar).
+      // NOTE: with only daily OHLC we can't know the intrabar path. If a stop
+      // and target are both touched on the same bar we resolve the stop first
+      // (conservative). On the entry bar itself a stop can trigger; we accept
+      // that rather than assume the open-fill always preceded the low.
       if (bar.low <= stopPrice) {
         exitIdx = k;
-        exitPrice = stopPrice * (1 - cfg.slippagePct); // slippage on exit too
+        // A stop guarantees exit at-or-worse-than the stop level. If the bar
+        // GAPPED below the stop, you fill near the open, not at the stop.
+        // Take the worse (lower) of the two, then apply exit slippage.
+        const fill = Math.min(stopPrice, bar.open);
+        exitPrice = fill * (1 - cfg.slippagePct);
         exitReason = "stop";
         break;
       }
       if (bar.high >= targetPrice) {
         exitIdx = k;
-        exitPrice = targetPrice * (1 - cfg.slippagePct);
+        // Mirror of the stop logic: a gap UP through the target fills better
+        // than the target. Take the better (higher) of the two.
+        const fill = Math.max(targetPrice, bar.open);
+        exitPrice = fill * (1 - cfg.slippagePct);
         exitReason = "target";
         break;
       }
